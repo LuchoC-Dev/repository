@@ -1,0 +1,63 @@
+# Valida el catálogo publicado. Corre sobre cada pull request de publicación, de modo que
+# una publicación malformada se detiene antes de entrar, y no después.
+name: validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: catalog
+
+      - uses: actions/checkout@v4
+        with:
+          repository: LuchoC-Dev/agent-kits
+          path: cli
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache-dependency-path: cli/go.mod
+
+      - name: Construir la CLI
+        run: go build -o "$RUNNER_TEMP/agent-kits" ./cmd/agent-kits
+        working-directory: cli
+
+      - name: Cargar el catálogo
+        env:
+          AGENT_KITS_HOME: ${{ runner.temp }}/agent-kits-home
+        run: |
+          "$RUNNER_TEMP/agent-kits" source add public "$PWD" --trust trusted
+          "$RUNNER_TEMP/agent-kits" search --json > "$RUNNER_TEMP/catalog.json"
+        working-directory: catalog
+
+      - name: Verificar el inventario
+        run: |
+          python3 - "$RUNNER_TEMP/catalog.json" <<'PY'
+          import collections, json, sys
+
+          data = json.load(open(sys.argv[1]))["data"]["results"]
+          counts = collections.Counter(r["type"] for r in data)
+          print(f"{len(data)} recursos: {dict(counts)}")
+
+          problems = []
+          for field in ("id", "name"):
+              repeated = [v for v, n in collections.Counter(r[field] for r in data).items() if n > 1]
+              if repeated:
+                  problems.append(f"{field} repetido: {repeated}")
+
+          stale = [r["name"] for r in data if r["version"] == "0.0.0"]
+          if stale:
+              problems.append(f"sin versión real: {stale}")
+
+          if problems:
+              print("\n".join(f"::error::{p}" for p in problems))
+              sys.exit(1)
+          PY
